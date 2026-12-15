@@ -1,18 +1,35 @@
 # Cert-manager static ClusterRole security review
 
-Review date: 2026-12-15. Scope: **39 existing ClusterRoles, 13 CRDs**. No live cluster was supplied or modified. Commands below are review/lab reproductions, not claims of executed exploits. Replace example names, identities, endpoints and credentials with isolated test fixtures.
+Review date: 2026-12-15. Scope: **18 existing ClusterRoles for six namespaced CRDs**. Roles granting permissions on cluster-scoped CRDs are excluded from this report; their YAML files are unchanged. Cluster-scoped dependencies are mentioned only where they explain namespaced-resource behavior. No live cluster was supplied or modified. Commands below are review/lab reproductions, not claims of executed exploits. Replace example names, identities, endpoints and credentials with isolated test fixtures.
 
 ## Classification and binding model
 
-- **Safe**: the reviewed role preserves namespace containment under the standard-install baseline. Aggregate readers to `admin`, `edit`, and `view`; aggregate safe writers only to the corresponding write-capable roles. Issuer write safety is scoped to the documented default credential restrictions, described below.
-- **Escalating**: a demonstrated capability can cross the namespace boundary, or the role explicitly grants access to cluster-scoped content when effectively bound. Do not aggregate; delegation must be explicit. This includes cluster-scoped read access because the requested boundary includes *seeing* cluster-scoped content.
-- **IndeterminantEscalating**: the available implementation/configuration evidence does not establish namespace containment. Do not aggregate.
+The decision rule is the upstream cert-manager **v1.21.3 namespace admin/edit permission allowlist**, not an independent judgment about whether a particular deployment's PKI is safe. Every rule, API group, resource/subresource and verb in each existing role must be covered. Evaluate the entire role; never aggregate just its safe portion.
 
-A namespaced RoleBinding to a ClusterRole **never grants access to cluster-scoped objects**. The cluster-scoped entries below are therefore inert with only a namespace RoleBinding; their classification describes their effective ClusterRoleBinding grants, not a Kubernetes RBAC bypass. Conversely, a namespace RoleBinding to an escalating namespaced API can be sufficient for a controller-mediated escape. A ClusterRoleBinding to even a Safe namespaced reader deliberately grants reads in every namespace and is outside the namespace-containment claim.
+- **Safe**: all permissions are explicitly granted by upstream's namespace-facing `cert-manager-view` and `cert-manager-edit` roles. Aggregate read-only roles to `admin`, `edit`, and `view`, and safe edit roles to `admin` and `edit`.
+- **Escalating**: any permission is absent from that allowlist. This includes wildcard verbs, resources not listed upstream, and extra verbs on otherwise allowed resources. The whole role gets this classification and no aggregation labels.
+- **IndeterminantEscalating**: unused for this comparison; the supplied rule maps every permission outside the allowlist to Escalating.
 
-The custom label `security.openshift.io/namespace-escalation` records the decision; Kubernetes does not enforce it. Only Safe manifests have aggregation labels. Existing names and rules are preserved. The `admin` files use `verbs: ["*"]`; that wildcard applies only to their named resources, **not** `*/status`, Secrets, RBAC, or the cert-manager `signers` resource. The original `edit` files have no read verbs. Read access used to inspect results below comes from the Safe view grant or a separate observer. No reproduction assumes a write role can modify `/status`.
+**No ClusterRole name or permission rule is changed, split, narrowed, or expanded.** Only classification and aggregation labels change. All six in-scope `admin` roles contain `verbs: ["*"]` and are Escalating: upstream enumerates verbs instead of granting arbitrary present/future verbs. A wildcard on a named resource does not grant its `/status` subresource, other resources, or `signers` permissions. Unsupported wildcard verbs need not correspond to an implemented API action today; the label expresses the requested allowlist decision, not proof of an additional working exploit.
 
-Opt-in examples use explicit CRUD/read verbs, no aggregation, no wildcard, and no status/signers permissions. They cover both original writer roles without preserving unnecessary wildcard/custom verbs. Bind only the selected example. Creating a ClusterRole alone grants nobody access. Cleanup of a grant uses `oc delete rolebinding NAME -n tenant-a` or `oc delete clusterrolebinding NAME`; deleting a binding does not undo controller-created resources or revoke already issued certificates.
+A namespace RoleBinding never grants access to cluster-scoped objects. IstioCSR view is Escalating because it is absent from this allowlist, not because a namespaced GET alone has been shown to mutate foreign resources. Upstream's separate `cluster-reader` aggregation is not part of this allowlist. A ClusterRoleBinding to a Safe reader intentionally extends reads across namespaces and is outside namespace-bound delegation.
+
+The 18 in-scope roles for namespaced CRDs retain their classification labels and appropriate aggregation labels. The custom label `security.openshift.io/namespace-escalation` is documentation, not enforcement. Existing edit roles lack read verbs; inspection commands below require the separately aggregated view permissions or an administrator observer. The optional grant YAML below remains documentation only: it does not replace/split any existing role and creates no bindings automatically. Explicit, reduced grants can be Safe even when the existing wildcard role is Escalating. Such optional grants are intentionally unaggregated.
+
+## Upstream permission allowlist
+
+Upstream [RBAC template](https://github.com/cert-manager/cert-manager/blob/v1.21.3/deploy/charts/cert-manager/templates/rbac.yaml) aggregates the following permissions into both namespace admin and edit. Aggregation is enabled by default in [chart values](https://github.com/cert-manager/cert-manager/blob/v1.21.3/deploy/charts/cert-manager/values.yaml). The operator bundles the same [edit role](https://github.com/openshift/cert-manager-operator/blob/debef98839493be8db4ed953ad64bdac39f539c8/bindata/cert-manager-deployment/controller/cert-manager-edit-cr.yaml).
+
+| API group | Resource | Explicit allowed verbs |
+|---|---|---|
+| `cert-manager.io` | `certificates`, `certificaterequests`, `issuers` | get, list, watch, create, update, patch, delete, deletecollection |
+| `cert-manager.io` | `certificates/status` | update |
+| `acme.cert-manager.io` | `challenges` | get, list, watch, update, patch, delete, deletecollection |
+| `acme.cert-manager.io` | `orders` | get, list, watch, delete, deletecollection |
+
+The view role grants only get/list/watch on the five main namespaced resources above. No existing role gains `certificates/status` or deletecollection merely because upstream permits them: all original rules remain unchanged.
+
+Upstream explicitly excludes Challenge creation and Order creation/update/patch because of cross-namespace credential disclosure (its template references GHSA-8rvj-mm4h-c258). Challenge spec immutability permits upstream to retain update/patch for operations such as removing stuck finalizers. The existing Challenge edit role contains create, and Order edit contains create/update/patch, so each is entirely Escalating despite containing some upstream-approved verbs.
 
 ## Source baseline
 
@@ -23,7 +40,7 @@ The authoritative scope/schema inventory is [the bundled CRDs](https://github.co
 
 ## Standard-install Issuer mitigations and approval policy
 
-The user requested a check against online best practices. **The identified namespaced Issuer credential concern is mitigated in standard installations.** This is a namespace-boundary decision, not a guarantee that every administrator-supplied external credential is least privilege.
+**The identified namespaced Issuer credential concern is mitigated in standard installations.** These findings explain upstream's explicit Issuer grants; they do not override the allowlist or make the existing wildcard admin role Safe.
 
 | Concern | Standard-install boundary | Change that invalidates the boundary |
 |---|---|---|
@@ -34,7 +51,7 @@ The user requested a check against online best practices. **The identified names
 
 The [Route53 guidance](https://cert-manager.io/docs/configuration/acme/dns01/route53/#ambient-credentials) explicitly describes the namespaced-Issuer ambient default as a tenant protection and discourages enabling it. [Vault guidance](https://cert-manager.io/docs/configuration/vault/) requires an extra token-request grant and demonstrates limiting it to a named service account, with separate Vault roles and identity restrictions. Source verification agrees: [controller defaults](https://github.com/cert-manager/cert-manager/blob/v1.21.3/internal/apis/config/controller/v1alpha1/defaults.go), [reference resolution](https://github.com/cert-manager/cert-manager/blob/v1.21.3/pkg/controller/helper.go), and the reviewed operator deployment/RBAC assets do not enable Issuer ambient credentials or grant arbitrary token requests.
 
-The [2026 hardening guide](https://cert-manager.io/docs/announcements/controlplane-2026-cert-manager-hardening-guide.pdf#page=72) favors namespace-local Issuers for tenant isolation while recommending restricted issuer-management access and least-privilege credentials. The [installation best-practice guide](https://cert-manager.io/docs/installation/best-practice/) cautions that defaults prioritize compatibility and recommends restricted network access. Thus Safe here covers the reviewed default namespace/credential behavior; it does not claim maximum security for all external deployments. Namespace admin/edit already permit access to local Secrets and workloads; this Issuer grant does not newly make local privileged credentials available to those users. Do not use the standalone writer role as a promise of Secret confidentiality *within* its namespace.
+The [2026 hardening guide](https://cert-manager.io/docs/announcements/controlplane-2026-cert-manager-hardening-guide.pdf#page=72) favors namespace-local Issuers for tenant isolation while recommending restricted issuer-management access and least-privilege credentials. The [installation best-practice guide](https://cert-manager.io/docs/installation/best-practice/) cautions that defaults prioritize compatibility and recommends restricted network access. Safe now means conformity to upstream's explicit grants; it does not claim maximum security for all external deployments. Namespace admin/edit already permit access to local Secrets and workloads; this Issuer grant does not newly make local privileged credentials available to those users. Do not use the standalone writer role as a promise of Secret confidentiality *within* its namespace.
 
 `approver-policy` is an optional controller that evaluates CertificateRequests against cluster-scoped CertificateRequestPolicy objects. Policies can restrict names, usages, CA issuance, lifetime and key properties; RBAC `use` and selectors determine applicability. When Certificate creates the request, the requester is cert-manager's service account, so bind policy use for that identity with appropriate namespace restrictions. [Policy documentation](https://cert-manager.io/docs/policy/approval/approver-policy/)
 
@@ -52,676 +69,29 @@ oc get certmanagers.operator.openshift.io cluster -o jsonpath='{.status.autoAppr
 Consequently, the Certificate/CertificateRequest examples requiring permissive automatic approval must not be assumed to work after the operator has handed approval to a restrictive approver-policy deployment. Direct Order/Challenge paths remain separate.
 
 
-## Complete role inventory
+## Namespaced-CRD role inventory
 
-Each cell links the actual ClusterRole YAML, which is the proposed aggregation/status change.
+Each cell links an in-scope ClusterRole YAML for a namespaced CRD.
 
 | CRD | Scope | admin | edit | view |
 |---|---|---|---|---|
-
-| `approverpolicymanagers.operator.openshift.io` | Cluster | [Escalating](approverpolicymanagers.operator.openshift.io/approverpolicymanagers.operator.openshift.io-v1alpha1-admin.yaml) | [Escalating](approverpolicymanagers.operator.openshift.io/approverpolicymanagers.operator.openshift.io-v1alpha1-edit.yaml) | [Escalating](approverpolicymanagers.operator.openshift.io/approverpolicymanagers.operator.openshift.io-v1alpha1-view.yaml) |
-
-| `bundles.trust.cert-manager.io` | Cluster | [Escalating](bundles.trust.cert-manager.io/bundles.trust.cert-manager.io-v1alpha1-admin.yaml) | [Escalating](bundles.trust.cert-manager.io/bundles.trust.cert-manager.io-v1alpha1-edit.yaml) | [Escalating](bundles.trust.cert-manager.io/bundles.trust.cert-manager.io-v1alpha1-view.yaml) |
-
-| `certificaterequestpolicies.policy.cert-manager.io` | Cluster | [Escalating](certificaterequestpolicies.policy.cert-manager.io/certificaterequestpolicies.policy.cert-manager.io-v1alpha1-admin.yaml) | [Escalating](certificaterequestpolicies.policy.cert-manager.io/certificaterequestpolicies.policy.cert-manager.io-v1alpha1-edit.yaml) | [Escalating](certificaterequestpolicies.policy.cert-manager.io/certificaterequestpolicies.policy.cert-manager.io-v1alpha1-view.yaml) |
-
-| `certificaterequests.cert-manager.io` | Namespaced | [Escalating](certificaterequests.cert-manager.io/certificaterequests.cert-manager.io-v1-admin.yaml) | [Escalating](certificaterequests.cert-manager.io/certificaterequests.cert-manager.io-v1-edit.yaml) | [Safe](certificaterequests.cert-manager.io/certificaterequests.cert-manager.io-v1-view.yaml) |
-
-| `certificates.cert-manager.io` | Namespaced | [Escalating](certificates.cert-manager.io/certificates.cert-manager.io-v1-admin.yaml) | [Escalating](certificates.cert-manager.io/certificates.cert-manager.io-v1-edit.yaml) | [Safe](certificates.cert-manager.io/certificates.cert-manager.io-v1-view.yaml) |
-
-| `certmanagers.operator.openshift.io` | Cluster | [Escalating](certmanagers.operator.openshift.io/certmanagers.operator.openshift.io-v1alpha1-admin.yaml) | [Escalating](certmanagers.operator.openshift.io/certmanagers.operator.openshift.io-v1alpha1-edit.yaml) | [Escalating](certmanagers.operator.openshift.io/certmanagers.operator.openshift.io-v1alpha1-view.yaml) |
-
+| `certificaterequests.cert-manager.io` | Namespaced | [Escalating](certificaterequests.cert-manager.io/certificaterequests.cert-manager.io-v1-admin.yaml) | [Safe](certificaterequests.cert-manager.io/certificaterequests.cert-manager.io-v1-edit.yaml) | [Safe](certificaterequests.cert-manager.io/certificaterequests.cert-manager.io-v1-view.yaml) |
+| `certificates.cert-manager.io` | Namespaced | [Escalating](certificates.cert-manager.io/certificates.cert-manager.io-v1-admin.yaml) | [Safe](certificates.cert-manager.io/certificates.cert-manager.io-v1-edit.yaml) | [Safe](certificates.cert-manager.io/certificates.cert-manager.io-v1-view.yaml) |
 | `challenges.acme.cert-manager.io` | Namespaced | [Escalating](challenges.acme.cert-manager.io/challenges.acme.cert-manager.io-v1-admin.yaml) | [Escalating](challenges.acme.cert-manager.io/challenges.acme.cert-manager.io-v1-edit.yaml) | [Safe](challenges.acme.cert-manager.io/challenges.acme.cert-manager.io-v1-view.yaml) |
-
-| `clusterissuers.cert-manager.io` | Cluster | [Escalating](clusterissuers.cert-manager.io/clusterissuers.cert-manager.io-v1-admin.yaml) | [Escalating](clusterissuers.cert-manager.io/clusterissuers.cert-manager.io-v1-edit.yaml) | [Escalating](clusterissuers.cert-manager.io/clusterissuers.cert-manager.io-v1-view.yaml) |
-
-| `http01proxies.operator.openshift.io` | Cluster | [Escalating](http01proxies.operator.openshift.io/http01proxies.operator.openshift.io-v1alpha1-admin.yaml) | [Escalating](http01proxies.operator.openshift.io/http01proxies.operator.openshift.io-v1alpha1-edit.yaml) | [Escalating](http01proxies.operator.openshift.io/http01proxies.operator.openshift.io-v1alpha1-view.yaml) |
-
-| `issuers.cert-manager.io` | Namespaced | [Safe](issuers.cert-manager.io/issuers.cert-manager.io-v1-admin.yaml) | [Safe](issuers.cert-manager.io/issuers.cert-manager.io-v1-edit.yaml) | [Safe](issuers.cert-manager.io/issuers.cert-manager.io-v1-view.yaml) |
-
-| `istiocsrs.operator.openshift.io` | Namespaced | [Escalating](istiocsrs.operator.openshift.io/istiocsrs.operator.openshift.io-v1alpha1-admin.yaml) | [Escalating](istiocsrs.operator.openshift.io/istiocsrs.operator.openshift.io-v1alpha1-edit.yaml) | [Safe](istiocsrs.operator.openshift.io/istiocsrs.operator.openshift.io-v1alpha1-view.yaml) |
-
+| `issuers.cert-manager.io` | Namespaced | [Escalating](issuers.cert-manager.io/issuers.cert-manager.io-v1-admin.yaml) | [Safe](issuers.cert-manager.io/issuers.cert-manager.io-v1-edit.yaml) | [Safe](issuers.cert-manager.io/issuers.cert-manager.io-v1-view.yaml) |
+| `istiocsrs.operator.openshift.io` | Namespaced | [Escalating](istiocsrs.operator.openshift.io/istiocsrs.operator.openshift.io-v1alpha1-admin.yaml) | [Escalating](istiocsrs.operator.openshift.io/istiocsrs.operator.openshift.io-v1alpha1-edit.yaml) | [Escalating](istiocsrs.operator.openshift.io/istiocsrs.operator.openshift.io-v1alpha1-view.yaml) |
 | `orders.acme.cert-manager.io` | Namespaced | [Escalating](orders.acme.cert-manager.io/orders.acme.cert-manager.io-v1-admin.yaml) | [Escalating](orders.acme.cert-manager.io/orders.acme.cert-manager.io-v1-edit.yaml) | [Safe](orders.acme.cert-manager.io/orders.acme.cert-manager.io-v1-view.yaml) |
 
-| `trustmanagers.operator.openshift.io` | Cluster | [Escalating](trustmanagers.operator.openshift.io/trustmanagers.operator.openshift.io-v1alpha1-admin.yaml) | [Escalating](trustmanagers.operator.openshift.io/trustmanagers.operator.openshift.io-v1alpha1-edit.yaml) | [Escalating](trustmanagers.operator.openshift.io/trustmanagers.operator.openshift.io-v1alpha1-view.yaml) |
-
-
-**Totals:** 31 Escalating, 0 IndeterminantEscalating, 8 Safe.
+**Totals (18 in-scope roles):** 10 Escalating, 0 IndeterminantEscalating, 8 Safe.
 
 ## Escalating
 
 
-### ApproverPolicyManager (`approverpolicymanagers.operator.openshift.io`)
-
-**admin: Escalating; edit: Escalating; view: Escalating. Scope: Cluster.**
-
-`spec.approverPolicyConfig.approveSignerNames` changes which signers the approval service can approve; `controllerConfig` changes its deployment. This affects CertificateRequests across namespaces. Signer permission alone does not bypass CertificateRequestPolicy selection and requester `use` authorization.
-
-
-The view path is direct cluster-content disclosure after a ClusterRoleBinding. The write path is direct cluster-object mutation, with the additional controller effects described above. Neither path works through a namespace RoleBinding alone.
-
-
-```sh
-oc get approverpolicymanagers.operator.openshift.io -o yaml
-# With a writer grant and an existing object, a minimal direct write proof:
-oc annotate approverpolicymanagers.operator.openshift.io cluster security-review=boundary-proof --overwrite
-```
-
-
-Controller-effect reproduction (writer grant; prerequisites in comments):
-
-```sh
-oc patch approverpolicymanagers.operator.openshift.io cluster --type=merge -p '{"spec":{"approverPolicyConfig":{"approveSignerNames":["issuers.cert-manager.io/*","clusterissuers.cert-manager.io/*"]}}}'
-```
-
-
-Evidence: [CRD schema](https://github.com/openshift/cert-manager-operator/blob/debef98839493be8db4ed953ad64bdac39f539c8/bundle/manifests/operator.openshift.io_approverpolicymanagers.yaml), [operator reconciliation](https://github.com/openshift/cert-manager-operator/blob/debef98839493be8db4ed953ad64bdac39f539c8/pkg/controller/approverpolicy).
-
-Recommended opt-in **management** ClusterRole:
-
-```yaml
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  name: cert-manager-opt-in-approverpolicymanagers-manage
-  labels:
-    security.openshift.io/namespace-escalation: Escalating
-rules:
-- apiGroups:
-  - operator.openshift.io
-  resources:
-  - approverpolicymanagers
-  verbs:
-  - get
-  - list
-  - watch
-  - create
-  - update
-  - patch
-  - delete
-```
-Cluster-admin: save the preceding manifest as `cert-manager-opt-in-approverpolicymanagers-manage.yaml`, then explicitly grant it:
-
-
-```sh
-oc apply -f cert-manager-opt-in-approverpolicymanagers-manage.yaml
-oc create clusterrolebinding cert-manager-opt-in-approverpolicymanagers-manage --clusterrole=cert-manager-opt-in-approverpolicymanagers-manage --user=alice
-```
-
-
-Recommended opt-in **read-only** ClusterRole (choose this instead when only the original view capability is wanted):
-
-```yaml
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  name: cert-manager-opt-in-approverpolicymanagers-view
-  labels:
-    security.openshift.io/namespace-escalation: Escalating
-rules:
-- apiGroups:
-  - operator.openshift.io
-  resources:
-  - approverpolicymanagers
-  verbs:
-  - get
-  - list
-  - watch
-```
-Cluster-admin: save the preceding manifest as `cert-manager-opt-in-approverpolicymanagers-view.yaml`, then explicitly grant it:
-
-
-```sh
-oc apply -f cert-manager-opt-in-approverpolicymanagers-view.yaml
-oc create clusterrolebinding cert-manager-opt-in-approverpolicymanagers-view --clusterrole=cert-manager-opt-in-approverpolicymanagers-view --user=alice
-```
-
-
-### Bundle (`bundles.trust.cert-manager.io`)
-
-**admin: Escalating; edit: Escalating; view: Escalating. Scope: Cluster.**
-
-`spec.sources` reads trust material from the configured trust namespace or inline PEM. `spec.target.namespaceSelector` selects output namespaces; an empty selector ordinarily targets all permitted namespaces. Targets are named after the Bundle. This can disclose selected certificate material from a different namespace and install attacker-selected trust anchors in other namespaces. Sources are parsed as certificates: this is not arbitrary Secret-byte exfiltration. Secret targets require explicit enablement/authorization, and operator `targetNamespaces` can constrain distribution.
-
-
-The view path is direct cluster-content disclosure after a ClusterRoleBinding. The write path is direct cluster-object mutation, with the additional controller effects described above. Neither path works through a namespace RoleBinding alone.
-
-
-```sh
-oc get bundles.trust.cert-manager.io -o yaml
-# With a writer grant and an existing object, a minimal direct write proof:
-oc annotate bundles.trust.cert-manager.io boundary-proof security-review=boundary-proof --overwrite
-```
-
-
-Controller-effect reproduction (writer grant; prerequisites in comments):
-
-```sh
-# Choose a new Bundle name to avoid changing an existing trust store.
-# lab-ca.pem is a valid PEM CA certificate controlled by the test user.
-python3 - <<'PYCODE' | oc create -f -
-import json
-print(json.dumps({"apiVersion":"trust.cert-manager.io/v1alpha1","kind":"Bundle","metadata":{"name":"boundary-proof"},"spec":{"sources":[{"inLine":open("lab-ca.pem").read()}],"target":{"configMap":{"key":"ca.crt"},"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"victim"}}}}}))
-PYCODE
-# Cluster-admin observer:
-oc -n victim get configmap boundary-proof -o yaml
-```
-
-
-Evidence: [CRD schema](https://github.com/openshift/cert-manager-operator/blob/debef98839493be8db4ed953ad64bdac39f539c8/bundle/manifests/trust.cert-manager.io_bundles.yaml), [target reconciliation](https://github.com/cert-manager/trust-manager/blob/v0.26.0/pkg/bundle/bundle.go).
-
-Recommended opt-in **management** ClusterRole:
-
-```yaml
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  name: cert-manager-opt-in-bundles-manage
-  labels:
-    security.openshift.io/namespace-escalation: Escalating
-rules:
-- apiGroups:
-  - trust.cert-manager.io
-  resources:
-  - bundles
-  verbs:
-  - get
-  - list
-  - watch
-  - create
-  - update
-  - patch
-  - delete
-```
-Cluster-admin: save the preceding manifest as `cert-manager-opt-in-bundles-manage.yaml`, then explicitly grant it:
-
-
-```sh
-oc apply -f cert-manager-opt-in-bundles-manage.yaml
-oc create clusterrolebinding cert-manager-opt-in-bundles-manage --clusterrole=cert-manager-opt-in-bundles-manage --user=alice
-```
-
-
-Recommended opt-in **read-only** ClusterRole (choose this instead when only the original view capability is wanted):
-
-```yaml
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  name: cert-manager-opt-in-bundles-view
-  labels:
-    security.openshift.io/namespace-escalation: Escalating
-rules:
-- apiGroups:
-  - trust.cert-manager.io
-  resources:
-  - bundles
-  verbs:
-  - get
-  - list
-  - watch
-```
-Cluster-admin: save the preceding manifest as `cert-manager-opt-in-bundles-view.yaml`, then explicitly grant it:
-
-
-```sh
-oc apply -f cert-manager-opt-in-bundles-view.yaml
-oc create clusterrolebinding cert-manager-opt-in-bundles-view --clusterrole=cert-manager-opt-in-bundles-view --user=alice
-```
-
-
-### CertificateRequestPolicy (`certificaterequestpolicies.policy.cert-manager.io`)
-
-**admin: Escalating; edit: Escalating; view: Escalating. Scope: Cluster.**
-
-`spec.allowed`, `constraints`, `selector`, and `plugins` govern approval for matching requests in multiple namespaces. Modifying an already bound policy can relax certificate identity restrictions for its consumers. Creating a permissive policy alone does not grant requesters permission to use it: approver-policy checks `use` using the request identity and namespace. The original admin wildcard additionally includes the custom `use` verb; the recommended management role intentionally omits it.
-
-
-The view path is direct cluster-content disclosure after a ClusterRoleBinding. The write path is direct cluster-object mutation, with the additional controller effects described above. Neither path works through a namespace RoleBinding alone.
-
-
-```sh
-oc get certificaterequestpolicies.policy.cert-manager.io -o yaml
-# With a writer grant and an existing object, a minimal direct write proof:
-oc annotate certificaterequestpolicies.policy.cert-manager.io shared-policy security-review=boundary-proof --overwrite
-```
-
-
-Controller-effect reproduction (writer grant; prerequisites in comments):
-
-```sh
-# shared-policy is an existing policy already bound to requesters with `use`.
-oc patch certificaterequestpolicies.policy.cert-manager.io shared-policy --type=merge -p '{"spec":{"allowed":{"dnsNames":{"values":["*"]}}}}'
-# Requests matching its selector still need all other policy constraints to pass.
-```
-
-
-Evidence: [CRD schema](https://github.com/openshift/cert-manager-operator/blob/debef98839493be8db4ed953ad64bdac39f539c8/bundle/manifests/policy.cert-manager.io_certificaterequestpolicies.yaml), [selection and use checks](https://github.com/cert-manager/approver-policy/blob/v0.29.0/pkg/internal/approver/manager/predicate/predicate.go).
-
-Recommended opt-in **management** ClusterRole:
-
-```yaml
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  name: cert-manager-opt-in-certificaterequestpolicies-manage
-  labels:
-    security.openshift.io/namespace-escalation: Escalating
-rules:
-- apiGroups:
-  - policy.cert-manager.io
-  resources:
-  - certificaterequestpolicies
-  verbs:
-  - get
-  - list
-  - watch
-  - create
-  - update
-  - patch
-  - delete
-```
-Cluster-admin: save the preceding manifest as `cert-manager-opt-in-certificaterequestpolicies-manage.yaml`, then explicitly grant it:
-
-
-```sh
-oc apply -f cert-manager-opt-in-certificaterequestpolicies-manage.yaml
-oc create clusterrolebinding cert-manager-opt-in-certificaterequestpolicies-manage --clusterrole=cert-manager-opt-in-certificaterequestpolicies-manage --user=alice
-```
-
-
-Recommended opt-in **read-only** ClusterRole (choose this instead when only the original view capability is wanted):
-
-```yaml
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  name: cert-manager-opt-in-certificaterequestpolicies-view
-  labels:
-    security.openshift.io/namespace-escalation: Escalating
-rules:
-- apiGroups:
-  - policy.cert-manager.io
-  resources:
-  - certificaterequestpolicies
-  verbs:
-  - get
-  - list
-  - watch
-```
-Cluster-admin: save the preceding manifest as `cert-manager-opt-in-certificaterequestpolicies-view.yaml`, then explicitly grant it:
-
-
-```sh
-oc apply -f cert-manager-opt-in-certificaterequestpolicies-view.yaml
-oc create clusterrolebinding cert-manager-opt-in-certificaterequestpolicies-view --clusterrole=cert-manager-opt-in-certificaterequestpolicies-view --user=alice
-```
-
-
-### CertManager (`certmanagers.operator.openshift.io`)
-
-**admin: Escalating; edit: Escalating; view: Escalating. Scope: Cluster.**
-
-`controllerConfig`, `webhookConfig`, `cainjectorConfig`, management state, network policies and unsupported overrides control privileged deployments in `cert-manager`. Controller flags can change global signer/approval behavior and credential use. Environment overrides may reference Secrets in the operand namespace. Merely changing a permitted deployment setting crosses the namespace boundary; arbitrary command execution is not assumed.
-
-
-The view path is direct cluster-content disclosure after a ClusterRoleBinding. The write path is direct cluster-object mutation, with the additional controller effects described above. Neither path works through a namespace RoleBinding alone.
-
-
-```sh
-oc get certmanagers.operator.openshift.io -o yaml
-# With a writer grant and an existing object, a minimal direct write proof:
-oc annotate certmanagers.operator.openshift.io cluster security-review=boundary-proof --overwrite
-```
-
-
-Controller-effect reproduction (writer grant; prerequisites in comments):
-
-```sh
-oc patch certmanagers.operator.openshift.io cluster --type=merge -p '{"spec":{"controllerConfig":{"overrideReplicas":2}}}'
-# Cluster-admin observer:
-oc -n cert-manager get deployment cert-manager -o jsonpath='{.spec.replicas}{"\n"}'
-```
-
-
-Evidence: [CRD schema](https://github.com/openshift/cert-manager-operator/blob/debef98839493be8db4ed953ad64bdac39f539c8/bundle/manifests/operator.openshift.io_certmanagers.yaml), [deployment controllers](https://github.com/openshift/cert-manager-operator/blob/debef98839493be8db4ed953ad64bdac39f539c8/pkg/operator).
-
-Recommended opt-in **management** ClusterRole:
-
-```yaml
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  name: cert-manager-opt-in-certmanagers-manage
-  labels:
-    security.openshift.io/namespace-escalation: Escalating
-rules:
-- apiGroups:
-  - operator.openshift.io
-  resources:
-  - certmanagers
-  verbs:
-  - get
-  - list
-  - watch
-  - create
-  - update
-  - patch
-  - delete
-```
-Cluster-admin: save the preceding manifest as `cert-manager-opt-in-certmanagers-manage.yaml`, then explicitly grant it:
-
-
-```sh
-oc apply -f cert-manager-opt-in-certmanagers-manage.yaml
-oc create clusterrolebinding cert-manager-opt-in-certmanagers-manage --clusterrole=cert-manager-opt-in-certmanagers-manage --user=alice
-```
-
-
-Recommended opt-in **read-only** ClusterRole (choose this instead when only the original view capability is wanted):
-
-```yaml
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  name: cert-manager-opt-in-certmanagers-view
-  labels:
-    security.openshift.io/namespace-escalation: Escalating
-rules:
-- apiGroups:
-  - operator.openshift.io
-  resources:
-  - certmanagers
-  verbs:
-  - get
-  - list
-  - watch
-```
-Cluster-admin: save the preceding manifest as `cert-manager-opt-in-certmanagers-view.yaml`, then explicitly grant it:
-
-
-```sh
-oc apply -f cert-manager-opt-in-certmanagers-view.yaml
-oc create clusterrolebinding cert-manager-opt-in-certmanagers-view --clusterrole=cert-manager-opt-in-certmanagers-view --user=alice
-```
-
-
-### ClusterIssuer (`clusterissuers.cert-manager.io`)
-
-**admin: Escalating; edit: Escalating; view: Escalating. Scope: Cluster.**
-
-`spec.ca`, `acme`, `vault`, `venafi`, and `selfSigned` select shared signing infrastructure. Secret references resolve in the controller cluster-resource namespace, rather than the caller namespace. Changing a shared issuer changes issuance for consumers in all namespaces. Configurable external endpoints combined with these secret references also warrant credential-disclosure review. A CA key is not directly returned by a get of the ClusterIssuer.
-
-
-The view path is direct cluster-content disclosure after a ClusterRoleBinding. The write path is direct cluster-object mutation, with the additional controller effects described above. Neither path works through a namespace RoleBinding alone.
-
-
-```sh
-oc get clusterissuers.cert-manager.io -o yaml
-# With a writer grant and an existing object, a minimal direct write proof:
-oc annotate clusterissuers.cert-manager.io shared-ca security-review=boundary-proof --overwrite
-```
-
-
-Controller-effect reproduction (writer grant; prerequisites in comments):
-
-```sh
-# shared-ca is a lab ClusterIssuer; alternate-ca is a valid CA Secret in
-# the configured cluster-resource namespace, provisioned by the lab admin.
-oc patch clusterissuers.cert-manager.io shared-ca --type=merge -p '{"spec":{"ca":{"secretName":"alternate-ca"}}}'
-# New certificates referencing shared-ca now use the replacement CA.
-```
-
-
-Evidence: [CRD schema](https://github.com/openshift/cert-manager-operator/blob/debef98839493be8db4ed953ad64bdac39f539c8/bundle/manifests/cert-manager.io_clusterissuers.yaml), [resource namespace selection](https://github.com/cert-manager/cert-manager/blob/v1.21.3/pkg/controller/helper.go).
-
-Recommended opt-in **management** ClusterRole:
-
-```yaml
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  name: cert-manager-opt-in-clusterissuers-manage
-  labels:
-    security.openshift.io/namespace-escalation: Escalating
-rules:
-- apiGroups:
-  - cert-manager.io
-  resources:
-  - clusterissuers
-  verbs:
-  - get
-  - list
-  - watch
-  - create
-  - update
-  - patch
-  - delete
-```
-Cluster-admin: save the preceding manifest as `cert-manager-opt-in-clusterissuers-manage.yaml`, then explicitly grant it:
-
-
-```sh
-oc apply -f cert-manager-opt-in-clusterissuers-manage.yaml
-oc create clusterrolebinding cert-manager-opt-in-clusterissuers-manage --clusterrole=cert-manager-opt-in-clusterissuers-manage --user=alice
-```
-
-
-Recommended opt-in **read-only** ClusterRole (choose this instead when only the original view capability is wanted):
-
-```yaml
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  name: cert-manager-opt-in-clusterissuers-view
-  labels:
-    security.openshift.io/namespace-escalation: Escalating
-rules:
-- apiGroups:
-  - cert-manager.io
-  resources:
-  - clusterissuers
-  verbs:
-  - get
-  - list
-  - watch
-```
-Cluster-admin: save the preceding manifest as `cert-manager-opt-in-clusterissuers-view.yaml`, then explicitly grant it:
-
-
-```sh
-oc apply -f cert-manager-opt-in-clusterissuers-view.yaml
-oc create clusterrolebinding cert-manager-opt-in-clusterissuers-view --clusterrole=cert-manager-opt-in-clusterissuers-view --user=alice
-```
-
-
-### HTTP01Proxy (`http01proxies.operator.openshift.io`)
-
-**admin: Escalating; edit: Escalating; view: Escalating. Scope: Cluster.**
-
-Even though `spec` is empty, presence/deletion of the singleton controls the MachineConfig `98-nftables-crtmgr-http01-dnat`, which configures nftables DNAT/SNAT on control-plane nodes. The controller checks supported infrastructure and VIP configuration. This is not arbitrary MachineConfig content injection.
-
-
-The view path is direct cluster-content disclosure after a ClusterRoleBinding. The write path is direct cluster-object mutation, with the additional controller effects described above. Neither path works through a namespace RoleBinding alone.
-
-
-```sh
-oc get http01proxies.operator.openshift.io -o yaml
-# With a writer grant and an existing object, a minimal direct write proof:
-oc annotate http01proxies.operator.openshift.io cluster security-review=boundary-proof --overwrite
-```
-
-
-Controller-effect reproduction (writer grant; prerequisites in comments):
-
-```sh
-# Requires a supported BareMetal lab with the feature/controller enabled.
-oc create -f - <<'YAML'
-apiVersion: operator.openshift.io/v1alpha1
-kind: HTTP01Proxy
-metadata:
-  name: cluster
-spec: {}
-YAML
-# Cluster-admin observer:
-oc get machineconfig 98-nftables-crtmgr-http01-dnat -o yaml
-```
-
-
-Evidence: [CRD schema](https://github.com/openshift/cert-manager-operator/blob/debef98839493be8db4ed953ad64bdac39f539c8/bundle/manifests/operator.openshift.io_http01proxies.yaml), [operator reconciliation](https://github.com/openshift/cert-manager-operator/blob/debef98839493be8db4ed953ad64bdac39f539c8/pkg/controller/http01proxy).
-
-Recommended opt-in **management** ClusterRole:
-
-```yaml
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  name: cert-manager-opt-in-http01proxies-manage
-  labels:
-    security.openshift.io/namespace-escalation: Escalating
-rules:
-- apiGroups:
-  - operator.openshift.io
-  resources:
-  - http01proxies
-  verbs:
-  - get
-  - list
-  - watch
-  - create
-  - update
-  - patch
-  - delete
-```
-Cluster-admin: save the preceding manifest as `cert-manager-opt-in-http01proxies-manage.yaml`, then explicitly grant it:
-
-
-```sh
-oc apply -f cert-manager-opt-in-http01proxies-manage.yaml
-oc create clusterrolebinding cert-manager-opt-in-http01proxies-manage --clusterrole=cert-manager-opt-in-http01proxies-manage --user=alice
-```
-
-
-Recommended opt-in **read-only** ClusterRole (choose this instead when only the original view capability is wanted):
-
-```yaml
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  name: cert-manager-opt-in-http01proxies-view
-  labels:
-    security.openshift.io/namespace-escalation: Escalating
-rules:
-- apiGroups:
-  - operator.openshift.io
-  resources:
-  - http01proxies
-  verbs:
-  - get
-  - list
-  - watch
-```
-Cluster-admin: save the preceding manifest as `cert-manager-opt-in-http01proxies-view.yaml`, then explicitly grant it:
-
-
-```sh
-oc apply -f cert-manager-opt-in-http01proxies-view.yaml
-oc create clusterrolebinding cert-manager-opt-in-http01proxies-view --clusterrole=cert-manager-opt-in-http01proxies-view --user=alice
-```
-
-
-### TrustManager (`trustmanagers.operator.openshift.io`)
-
-**admin: Escalating; edit: Escalating; view: Escalating. Scope: Cluster.**
-
-`trustManagerConfig.trustNamespace`, `targetNamespaces`, and `secretTargets` control reads, target writes and generated RBAC. `controllerConfig` changes the privileged deployment and webhook TLS/approval configuration. Removing a target restriction can make existing Bundles write into additional namespaces; Secret target settings can authorize cross-namespace Secret writes. The trust namespace has immutability constraints, so do not assume it can be patched arbitrarily.
-
-
-The view path is direct cluster-content disclosure after a ClusterRoleBinding. The write path is direct cluster-object mutation, with the additional controller effects described above. Neither path works through a namespace RoleBinding alone.
-
-
-```sh
-oc get trustmanagers.operator.openshift.io -o yaml
-# With a writer grant and an existing object, a minimal direct write proof:
-oc annotate trustmanagers.operator.openshift.io cluster security-review=boundary-proof --overwrite
-```
-
-
-Controller-effect reproduction (writer grant; prerequisites in comments):
-
-```sh
-# In a lab with an existing Bundle selecting victim, lift the output allowlist.
-oc patch trustmanagers.operator.openshift.io cluster --type=merge -p '{"spec":{"trustManagerConfig":{"targetNamespaces":[]}}}'
-# Cluster-admin observer: inspect the matching Bundle target in victim.
-oc -n victim get configmaps
-```
-
-
-Evidence: [CRD schema](https://github.com/openshift/cert-manager-operator/blob/debef98839493be8db4ed953ad64bdac39f539c8/bundle/manifests/operator.openshift.io_trustmanagers.yaml), [operator reconciliation](https://github.com/openshift/cert-manager-operator/blob/debef98839493be8db4ed953ad64bdac39f539c8/pkg/controller/trustmanager).
-
-Recommended opt-in **management** ClusterRole:
-
-```yaml
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  name: cert-manager-opt-in-trustmanagers-manage
-  labels:
-    security.openshift.io/namespace-escalation: Escalating
-rules:
-- apiGroups:
-  - operator.openshift.io
-  resources:
-  - trustmanagers
-  verbs:
-  - get
-  - list
-  - watch
-  - create
-  - update
-  - patch
-  - delete
-```
-Cluster-admin: save the preceding manifest as `cert-manager-opt-in-trustmanagers-manage.yaml`, then explicitly grant it:
-
-
-```sh
-oc apply -f cert-manager-opt-in-trustmanagers-manage.yaml
-oc create clusterrolebinding cert-manager-opt-in-trustmanagers-manage --clusterrole=cert-manager-opt-in-trustmanagers-manage --user=alice
-```
-
-
-Recommended opt-in **read-only** ClusterRole (choose this instead when only the original view capability is wanted):
-
-```yaml
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  name: cert-manager-opt-in-trustmanagers-view
-  labels:
-    security.openshift.io/namespace-escalation: Escalating
-rules:
-- apiGroups:
-  - operator.openshift.io
-  resources:
-  - trustmanagers
-  verbs:
-  - get
-  - list
-  - watch
-```
-Cluster-admin: save the preceding manifest as `cert-manager-opt-in-trustmanagers-view.yaml`, then explicitly grant it:
-
-
-```sh
-oc apply -f cert-manager-opt-in-trustmanagers-view.yaml
-oc create clusterrolebinding cert-manager-opt-in-trustmanagers-view --clusterrole=cert-manager-opt-in-trustmanagers-view --user=alice
-```
-
-
 ### Certificate (`certificates.cert-manager.io`)
 
-**admin: Escalating; edit: Escalating. Scope: Namespaced.** `issuerRef.kind: ClusterIssuer` delegates signing to credentials in the cluster-resource namespace. Identity fields (`subject`, `literalSubject`, common name, SANs, `isCA`, usages, name constraints) can request identities outside the tenant. `secretName`, templates, private-key options, output formats/keystore password references and renewal fields remain namespace-local; they do not restrict the requested identity. Merely referencing a ClusterIssuer is not an RBAC mutation of that object.
+**Decision:** only the existing admin role is Escalating, because `verbs: ["*"]` is not upstream's explicit verb list. Its edit and view roles are Safe. The conditional issuance example below describes a risk also present in upstream-approved edit access; it is retained as PKI context, not the reason for rejecting the edit role. No additional executable API operation is inferred solely from an unsupported wildcard verb.
+
+**admin: Escalating; edit: Safe; view: Safe. Scope: Namespaced.** `issuerRef.kind: ClusterIssuer` delegates signing to credentials in the cluster-resource namespace. Identity fields (`subject`, `literalSubject`, common name, SANs, `isCA`, usages, name constraints) can request identities outside the tenant. `secretName`, templates, private-key options, output formats/keystore password references and renewal fields remain namespace-local; they do not restrict the requested identity. Merely referencing a ClusterIssuer is not an RBAC mutation of that object.
 
 Concrete escalation requires a shared issuer whose CA is trusted for a privileged identity and an approval/backend policy allowing that identity. For the example below, the lab ClusterIssuer `shared-client-ca` signs client certificates trusted by the Kubernetes API, and `lab-cluster-reader` already has a ClusterRoleBinding granting cross-namespace reads. A normal public TLS CA is not automatically trusted by Kubernetes. The builtin approver accepts in-tree issuer requests; an enforcing approver-policy or CA backend can block this path. Secret read is an additional permission available to typical namespace admin/edit users, not granted by these certificate roles.
 
@@ -757,7 +127,7 @@ kind: ClusterRole
 metadata:
   name: cert-manager-opt-in-certificates-manage
   labels:
-    security.openshift.io/namespace-escalation: Escalating
+    security.openshift.io/namespace-escalation: Safe
 rules:
 - apiGroups:
   - cert-manager.io
@@ -783,7 +153,9 @@ oc -n tenant-a create rolebinding cert-manager-opt-in-certificates-manage --clus
 
 ### CertificateRequest (`certificaterequests.cert-manager.io`)
 
-**admin: Escalating; edit: Escalating. Scope: Namespaced.** A caller supplies a CSR and issuer reference directly. The same trusted-CA and approval prerequisites as Certificate apply. `request`, `isCA`, usages and duration determine the requested credential; the private key can be retained entirely outside the cluster. The admission webhook sets requester identity (`username`, `uid`, `groups`, `extra`) from the authenticated request; these are not an identity-spoofing mechanism. A writer cannot approve its own request through `/status` with the listed rules, but the builtin approver can approve it. The certificate in status is enough when the caller already owns the key.
+**Decision:** only the existing admin role is Escalating, because `verbs: ["*"]` is not upstream's explicit verb list. Its edit and view roles are Safe. The conditional issuance example below describes a risk also present in upstream-approved edit access; it is retained as PKI context, not the reason for rejecting the edit role. No additional executable API operation is inferred solely from an unsupported wildcard verb.
+
+**admin: Escalating; edit: Safe; view: Safe. Scope: Namespaced.** A caller supplies a CSR and issuer reference directly. The same trusted-CA and approval prerequisites as Certificate apply. `request`, `isCA`, usages and duration determine the requested credential; the private key can be retained entirely outside the cluster. The admission webhook sets requester identity (`username`, `uid`, `groups`, `extra`) from the authenticated request; these are not an identity-spoofing mechanism. A writer cannot approve its own request through `/status` with the listed rules, but the builtin approver can approve it. The certificate in status is enough when the caller already owns the key.
 
 
 ```sh
@@ -816,7 +188,7 @@ kind: ClusterRole
 metadata:
   name: cert-manager-opt-in-certificaterequests-manage
   labels:
-    security.openshift.io/namespace-escalation: Escalating
+    security.openshift.io/namespace-escalation: Safe
 rules:
 - apiGroups:
   - cert-manager.io
@@ -841,6 +213,8 @@ oc -n tenant-a create rolebinding cert-manager-opt-in-certificaterequests-manage
 
 
 ### Order (`orders.acme.cert-manager.io`)
+
+**Decision:** admin is Escalating because of its wildcard; edit is Escalating because `create`, `update` and `patch` are excluded upstream. Its allowed delete permission does not make any part of this role eligible for aggregation. View is Safe.
 
 **admin: Escalating; edit: Escalating. Scope: Namespaced.** Direct Orders bypass the CertificateRequest approval stage: the Order controller resolves `issuerRef`, uses the shared ACME account, creates Challenges and finalizes the CSR. `request`, common name, DNS/IP SANs, duration, profile and replacement reference control this transaction. The ACME server must still authorize the requested identifiers. A shared DNS solver can satisfy that authorization with credentials in the cluster-resource namespace.
 
@@ -903,6 +277,8 @@ oc -n tenant-a create rolebinding cert-manager-opt-in-orders-manage --clusterrol
 
 
 ### Challenge (`challenges.acme.cert-manager.io`)
+
+**Decision:** admin is Escalating because of its wildcard; edit is Escalating because it includes `create`, explicitly excluded upstream. The allowed update/patch/delete subset is not split out or aggregated. View is Safe.
 
 **admin: Escalating; edit: Escalating. Scope: Namespaced.** The solver configuration is supplied in the Challenge itself. With `issuerRef.kind: ClusterIssuer`, DNS solver Secret selectors resolve in the configured cluster-resource namespace. The deletion/finalizer path calls solver cleanup **before** issuer lookup, ACME account lookup, scheduling/processing checks or ACME authorization retrieval. Admission validates spec immutability on update, but creation does not prove that an authorized Order/controller created it. A caller can create its own finalizer-bearing object and delete it; no status permission is needed.
 
@@ -980,7 +356,9 @@ oc -n tenant-a create rolebinding cert-manager-opt-in-challenges-manage --cluste
 
 ### IstioCSR (`istiocsrs.operator.openshift.io`)
 
-**admin: Escalating; edit: Escalating. Scope: Namespaced.** `spec.istioCSRConfig.istio.namespace` is a user-selected target namespace. The operator creates/updates Certificate `istiod` (Secret target `istiod-tls`), Roles and RoleBindings there. It also creates a ClusterRole/ClusterRoleBinding for a service account in the CR namespace. That ClusterRole can list/watch ConfigMaps across namespaces, create ConfigMaps, get/update `istio-ca-root-cert`, read Namespaces and create TokenReviews. The operand distributes root certificates according to `istioDataPlaneNamespaceSelector`; an empty selector is broad. Issuer selection, CA ConfigMap, trust domain, names, revisions and lifetime/key fields affect mesh identity/trust.
+**Decision:** this resource is absent from upstream namespace admin/edit grants, so all three existing roles are Escalating, including view. The following controller-impact analysis is supplementary; absence from the allowlist is sufficient for the classification.
+
+**admin: Escalating; edit: Escalating; view: Escalating. Scope: Namespaced.** `spec.istioCSRConfig.istio.namespace` is a user-selected target namespace. The operator creates/updates Certificate `istiod` (Secret target `istiod-tls`), Roles and RoleBindings there. It also creates a ClusterRole/ClusterRoleBinding for a service account in the CR namespace. That ClusterRole can list/watch ConfigMaps across namespaces, create ConfigMaps, get/update `istio-ca-root-cert`, read Namespaces and create TokenReviews. The operand distributes root certificates according to `istioDataPlaneNamespaceSelector`; an empty selector is broad. Issuer selection, CA ConfigMap, trust domain, names, revisions and lifetime/key fields affect mesh identity/trust.
 
 Prerequisites: IstioCSR controller enabled, the submitted CR is the accepted singleton (the controller rejects newer competing instances across namespaces), and the target namespace exists. The namespace field is immutable after creation, but the initial value need not match the CR namespace. RBAC and certificate writes occur before the operand deployment becomes ready; a functioning issuer is needed for successful certificate issuance, not to prove the initial cross-namespace object creation. A tenant with normal Pod-create access could also run a Pod using the generated service account and exercise its cluster-wide permissions; these IstioCSR roles alone do not grant Pod creation or TokenRequest.
 
@@ -1043,22 +421,76 @@ oc -n tenant-a create rolebinding cert-manager-opt-in-istiocsrs-manage --cluster
 ```
 
 
+### Issuer (`issuers.cert-manager.io`)
+
+**admin: Escalating; edit: Safe; view: Safe.** The existing admin role grants `verbs: ["*"]`. Upstream grants only explicit CRUD/read verbs on Issuers; the wildcard exceeds that list. This is an allowlist rejection, not a newly discovered default-install cross-namespace exploit. The standard credential restrictions and field analysis appear under Safe below. Do not aggregate the existing admin role or rewrite it to match upstream.
+
+A cluster-admin can deliberately bind the unchanged role if they choose to grant wildcard Issuer access:
+
+```sh
+oc apply -f static-cluster-roles/openshift-cert-manager-operator/issuers.cert-manager.io/issuers.cert-manager.io-v1-admin.yaml
+oc -n tenant-a create rolebinding issuer-wildcard-opt-in --clusterrole=issuers.cert-manager.io-v1-admin --user=alice
+```
+
+For ordinary issuer management, use the existing Safe edit and view roles instead. The exact existing admin manifest, with no aggregation, is:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: issuers.cert-manager.io-v1-admin
+  labels:
+    security.openshift.io/namespace-escalation: "Escalating"
+rules:
+- verbs:
+  - "*"
+  apiGroups:
+  - cert-manager.io
+  resources:
+  - issuers
+```
+
 ## IndeterminantEscalate
 
-The heading follows the requested spelling; the exact classification/label value is **IndeterminantEscalating**.
-
-No roles remain in this category for the reviewed standard-install baseline. Issuer write access was initially held here pending credential-default verification; the online documentation and pinned implementation resolve that concern. Nonstandard integrations outside this baseline require reassessment rather than inheriting the Safe classification.
+The heading follows the requested spelling; the exact classification value is IndeterminantEscalating. No roles have that classification: all permissions absent from the upstream allowlist are Escalating under the requested decision rule.
 
 ## Safe
 
-The six namespaced reader roles are Safe and aggregate into all three standard roles. Issuer admin/edit roles are also Safe under the default credential boundary and aggregate only into write-capable roles. The common read-only analysis below applies to the six readers; the Issuer subsection separately analyzes its writers.
+The five upstream-listed namespaced reader roles aggregate into admin/edit/view. Certificate, CertificateRequest and Issuer edit roles aggregate into admin/edit. These eight roles are exact subsets of upstream grants. No wildcard admin role is Safe. The common read-only analysis below applies to the five readers; their CRDs' write behavior is addressed separately.
 
-For every resource below, the user can choose only the request namespace/name, label/field selectors, watch/resource-version parameters and output projection. Kubernetes authorizes get/list/watch in the RoleBinding namespace; selectors only filter, and a cluster-wide list or another namespace requires separate authorization. GET/LIST/WATCH do not invoke reconcile mutations. `apiVersion` and `kind` identify the API, not execution instructions. The user cannot change **any** metadata, spec (including all nested fields), status or subresource through these roles. Owner references, labels, annotations, names, namespaces and finalizers are consequently not writable escape inputs. Standard API metadata is not a Secret dereference.
+For each read-only role below, the user can choose only the request namespace/name, label/field selectors, watch/resource-version parameters and output projection. Kubernetes authorizes get/list/watch in the RoleBinding namespace; selectors only filter, and a cluster-wide list or another namespace requires separate authorization. GET/LIST/WATCH do not invoke reconcile mutations. `apiVersion` and `kind` identify the API, not execution instructions. The user cannot change **any** metadata, spec (including all nested fields), status or subresource through these roles. Owner references, labels, annotations, names, namespaces and finalizers are consequently not writable escape inputs. Standard API metadata is not a Secret dereference.
 
 Reads can expose namespace-local configuration and public issuance material to namespace viewers; they do not fetch referenced Secrets or objects in other namespaces. Private signing keys are not returned by these resource schemas. This conclusion assumes the reviewed implementations and normal API authorization/admission; it is not a promise that third-party controllers or administrators never put sensitive plaintext in arbitrary annotations/status messages.
 
 
 ### CertificateRequest (`certificaterequests.cert-manager.io`)
+
+**edit: Safe; view: Safe; admin: Escalating.** The edit role grants create/update/patch/delete, a subset of upstream's explicit permissions. Its admin counterpart uses an unsupported wildcard.
+
+`request` supplies the CSR; `issuerRef`, `duration`, `isCA` and `usages` control requested signing. The selected backend and any approval policy govern acceptance. Admission sets/validates `username`, `uid`, `groups` and `extra` against the authenticated requester; these fields are not a namespace-user impersonation switch. Metadata remains local. Status, approval and signer permissions are not granted by the edit role. Upstream accepts creation of requests for shared ClusterIssuers; the conditional privileged-CA example above remains relevant operational context, not a reason to classify these explicit upstream verbs Escalating.
+
+Safe edit aggregation manifest ([file](certificaterequests.cert-manager.io/certificaterequests.cert-manager.io-v1-edit.yaml)):
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: certificaterequests.cert-manager.io-v1-edit
+  labels:
+    security.openshift.io/namespace-escalation: "Safe"
+    rbac.authorization.k8s.io/aggregate-to-admin: "true"
+    rbac.authorization.k8s.io/aggregate-to-edit: "true"
+rules:
+- verbs:
+  - create
+  - update
+  - patch
+  - delete
+  apiGroups:
+  - cert-manager.io
+  resources:
+  - certificaterequests
+```
 
 **view: Safe.** Proposed manifest: [certificaterequests.cert-manager.io-v1-view.yaml](certificaterequests.cert-manager.io/certificaterequests.cert-manager.io-v1-view.yaml).
 
@@ -1098,6 +530,33 @@ Schema evidence: [CertificateRequest schema](https://github.com/openshift/cert-m
 
 
 ### Certificate (`certificates.cert-manager.io`)
+
+**edit: Safe; view: Safe; admin: Escalating.** The edit role grants create/update/patch/delete, a subset of upstream's explicit permissions. Its admin counterpart uses an unsupported wildcard.
+
+`issuerRef` selects a local Issuer or shared ClusterIssuer; identity fields (`subject`, `literalSubject`, common name, DNS/IP/email/URI/other SANs), `isCA`, usages and name constraints can request broad identities. Upstream deliberately permits this capability: backend/approval policy and trust configuration determine which requests succeed. It is not an invariant that names encode the Kubernetes namespace. `secretName`, secret templates, private-key settings, output formats and keystore Secret references affect local outputs. Durations, renewal, revision limits and signature options affect certificate lifecycle/format. Metadata changes do not authorize foreign API writes. The edit role cannot write `/status`; although upstream separately grants Certificate status update, that permission is not added here.
+
+Safe edit aggregation manifest ([file](certificates.cert-manager.io/certificates.cert-manager.io-v1-edit.yaml)):
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: certificates.cert-manager.io-v1-edit
+  labels:
+    security.openshift.io/namespace-escalation: "Safe"
+    rbac.authorization.k8s.io/aggregate-to-admin: "true"
+    rbac.authorization.k8s.io/aggregate-to-edit: "true"
+rules:
+- verbs:
+  - create
+  - update
+  - patch
+  - delete
+  apiGroups:
+  - cert-manager.io
+  resources:
+  - certificates
+```
 
 **view: Safe.** Proposed manifest: [certificates.cert-manager.io-v1-view.yaml](certificates.cert-manager.io/certificates.cert-manager.io-v1-view.yaml).
 
@@ -1177,7 +636,7 @@ Schema evidence: [Challenge schema](https://github.com/openshift/cert-manager-op
 
 ### Issuer (`issuers.cert-manager.io`)
 
-**admin: Safe; edit: Safe; view: Safe under the standard-install baseline above.** The read manifest follows the writer analysis.
+**edit: Safe; view: Safe; admin: Escalating.** The edit role's create/update/patch/delete verbs are all explicit upstream permissions. Its wildcard admin counterpart is excluded. The read manifest follows the writer analysis.
 
 Per-resource writable-field analysis (each subtree includes all nested members):
 
@@ -1194,7 +653,7 @@ Per-resource writable-field analysis (each subtree includes all nested members):
 | `spec.venafi` TPP/cloud endpoints, zone, trust bundle and credential references | Authentication uses local explicit credential references and backend policy; no controller Kubernetes identity or cross-namespace Secret reference is exposed. |
 | `status.*` | Separate subresource; neither named main-resource rule grants status update/patch. |
 
-Create/update/patch/delete (and admin wildcard deletecollection) affect local Issuers. The wildcard does not cover `signers`, `/status`, other resources or ClusterIssuers. Issuance requests remain subject to the backend and any configured approval policy. These observations justify aggregation to the existing namespace admin/edit roles; they do not justify aggregation to view.
+The edit role grants create/update/patch/delete, all present upstream. It does not grant `signers`, `/status`, other resources or ClusterIssuers. Issuance requests remain subject to the backend and any configured approval policy. Only this exact edit role is aggregated to admin/edit; it is not aggregated to view. The existing wildcard admin role remains Escalating.
 
 **view: Safe.** Proposed manifest: [issuers.cert-manager.io-v1-view.yaml](issuers.cert-manager.io/issuers.cert-manager.io-v1-view.yaml).
 
@@ -1233,25 +692,6 @@ rules:
 Schema evidence: [Issuer schema](https://github.com/openshift/cert-manager-operator/blob/debef98839493be8db4ed953ad64bdac39f539c8/bundle/manifests/cert-manager.io_issuers.yaml).
 
 
-Issuer **admin** aggregation manifest ([file](issuers.cert-manager.io/issuers.cert-manager.io-v1-admin.yaml)):
-
-```yaml
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  name: issuers.cert-manager.io-v1-admin
-  labels:
-    security.openshift.io/namespace-escalation: "Safe"
-    rbac.authorization.k8s.io/aggregate-to-admin: "true"
-rules:
-- verbs:
-  - "*"
-  apiGroups:
-  - cert-manager.io
-  resources:
-  - issuers
-```
-
 Issuer **edit** aggregation manifest ([file](issuers.cert-manager.io/issuers.cert-manager.io-v1-edit.yaml)):
 
 ```yaml
@@ -1274,45 +714,6 @@ rules:
   resources:
   - issuers
 ```
-
-### IstioCSR (`istiocsrs.operator.openshift.io`)
-
-**view: Safe.** Proposed manifest: [istiocsrs.operator.openshift.io-v1alpha1-view.yaml](istiocsrs.operator.openshift.io/istiocsrs.operator.openshift.io-v1alpha1-view.yaml).
-
-
-- `metadata.*`: read-only under the common authorization analysis above.
-
-- `spec`: `controllerConfig`, `istioCSRConfig`, including every nested member: read-only.
-
-- `status`: `clusterRole`, `clusterRoleBinding`, `conditions`, `istioCSRGRPCEndpoint`, `istioCSRImage`, `serviceAccount`: read-only.
-
-
-controllerConfig and every nested istioCSRConfig field (target namespace, issuer/CA references, mesh identity, selector, TLS/server settings and scheduling) are read-only. Status names the generated RBAC/service account and endpoint but does not return tokens or grant permissions on those objects. Knowing a cluster-role name is not permission to read its contents.
-
-```yaml
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  name: istiocsrs.operator.openshift.io-v1alpha1-view
-  labels:
-    security.openshift.io/namespace-escalation: "Safe"
-    rbac.authorization.k8s.io/aggregate-to-admin: "true"
-    rbac.authorization.k8s.io/aggregate-to-edit: "true"
-    rbac.authorization.k8s.io/aggregate-to-view: "true"
-rules:
-- verbs:
-  - get
-  - list
-  - watch
-  apiGroups:
-  - operator.openshift.io
-  resources:
-  - istiocsrs
-```
-
-
-Schema evidence: [IstioCSR schema](https://github.com/openshift/cert-manager-operator/blob/debef98839493be8db4ed953ad64bdac39f539c8/bundle/manifests/operator.openshift.io_istiocsrs.yaml).
-
 
 ### Order (`orders.acme.cert-manager.io`)
 
@@ -1355,12 +756,17 @@ Schema evidence: [Order schema](https://github.com/openshift/cert-manager-operat
 
 ## Applying and verifying the changes
 
-The existing 39 YAML files carry the proposed labels; optional grants above are documentation examples, not additional automatically aggregated resources. Review other installed aggregation roles too: adding these labels does not remove already-installed grants from the operator bundle or from unrelated roles. In particular, existing upstream cert-manager aggregation can already grant writes to some of these APIs. This change by itself does not revoke those permissions.
+The 18 in-scope roles for namespaced CRDs carry the proposed labels; optional grants above are documentation examples, not additional automatically aggregated resources. Review other installed aggregation roles too: adding these labels does not remove already-installed grants from the operator bundle or from unrelated roles. In particular, existing upstream cert-manager aggregation can already grant writes to some of these APIs. This change by itself does not revoke those permissions.
 
 
 ```sh
 # Cluster-admin: apply this directory's reviewed roles only after review.
-oc apply -R -f static-cluster-roles/openshift-cert-manager-operator
+for crd in certificates.cert-manager.io certificaterequests.cert-manager.io \
+  issuers.cert-manager.io orders.acme.cert-manager.io challenges.acme.cert-manager.io \
+  istiocsrs.operator.openshift.io; do
+  oc apply -f "static-cluster-roles/openshift-cert-manager-operator/$crd"
+done
+# These label queries cover namespaced-CRD roles only (8 Safe, 10 Escalating).
 oc get clusterroles -l security.openshift.io/namespace-escalation=Safe
 oc get clusterroles -l security.openshift.io/namespace-escalation=Escalating
 oc get clusterroles -l security.openshift.io/namespace-escalation=IndeterminantEscalating
@@ -1373,4 +779,4 @@ oc get clusterrole admin edit view -o yaml
 ```
 
 
-Local validation checks all 39 manifests parse as ClusterRoles; original role names/rules are unchanged; every role has exactly one allowed classification; only the eight Safe roles aggregate; each Safe reader targets admin/edit/view; inventory counts match files. Documentation YAML examples are parsed separately. These checks verify the proposed artifacts, not runtime exploit success. No cluster authorization test, controller end-to-end test, external receiver test or issuance test was executed.
+Local validation checks all 18 in-scope manifests parse as ClusterRoles; original role names/rules are unchanged; every in-scope role has exactly one documented classification; namespaced-CRD roles retain classification labels; only the eight Safe roles aggregate; the five Safe readers target admin/edit/view and the three Safe edit roles target admin/edit; every Safe rule is a subset of the upstream allowlist; all wildcard roles and roles containing any unsupported permission are Escalating; inventory counts match files. Documentation YAML examples are parsed separately. These checks verify the proposed artifacts, not runtime exploit success. No cluster authorization test, controller end-to-end test, external receiver test or issuance test was executed.

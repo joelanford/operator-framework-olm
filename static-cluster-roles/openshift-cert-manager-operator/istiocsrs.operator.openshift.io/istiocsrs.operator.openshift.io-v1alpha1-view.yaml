@@ -3,10 +3,7 @@ kind: ClusterRole
 metadata:
   name: istiocsrs.operator.openshift.io-v1alpha1-view
   labels:
-    security.openshift.io/namespace-escalation: "Safe"
-    rbac.authorization.k8s.io/aggregate-to-admin: "true"
-    rbac.authorization.k8s.io/aggregate-to-edit: "true"
-    rbac.authorization.k8s.io/aggregate-to-view: "true"
+    security.openshift.io/namespace-escalation: "Escalating"
 rules:
 - verbs:
   - get

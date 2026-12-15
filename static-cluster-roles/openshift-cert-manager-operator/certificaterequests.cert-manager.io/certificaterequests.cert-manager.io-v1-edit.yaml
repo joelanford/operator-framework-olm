@@ -3,7 +3,9 @@ kind: ClusterRole
 metadata:
   name: certificaterequests.cert-manager.io-v1-edit
   labels:
-    security.openshift.io/namespace-escalation: "Escalating"
+    security.openshift.io/namespace-escalation: "Safe"
+    rbac.authorization.k8s.io/aggregate-to-admin: "true"
+    rbac.authorization.k8s.io/aggregate-to-edit: "true"
 rules:
 - verbs:
   - create
